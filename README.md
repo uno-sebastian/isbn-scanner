@@ -11,6 +11,28 @@ visible but not readable yet.
 
 ## Install
 
+### Windows: one-click install
+
+Double-click **`install.bat`** in the project folder. Or, without downloading
+anything first, paste this into PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/uno-sebastian/isbn-scanner/main/install.ps1 | iex
+```
+
+The installer:
+
+1. Finds Python 3.9+ or installs Python 3.12 for your user account (no admin needed).
+2. Downloads the project to `%USERPROFILE%\isbn-scanner` if it isn't already there.
+3. Creates a `.venv` and installs the requirements.
+4. Adds an **ISBN Scanner** shortcut to your desktop and offers to start it.
+
+Running it again is safe: any step that's already done is skipped, and the
+packages get updated. After that, start the scanner from the desktop shortcut
+or with `run.bat` (e.g. `run.bat --unique`).
+
+### Manual install (any OS)
+
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
