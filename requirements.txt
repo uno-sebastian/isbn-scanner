@@ -1,0 +1,7 @@
+opencv-python>=4.8
+zxing-cpp>=2.2
+numpy
+# optional, shows camera names in the picker:
+cv2-enumerate-cameras
+# optional, for nicer cross-platform beeps (Windows works without it):
+sounddevice
