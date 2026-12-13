@@ -10,6 +10,7 @@ import csv
 import os
 import sys
 import time
+import unicodedata
 from datetime import datetime
 
 import cv2
@@ -18,9 +19,10 @@ import numpy as np
 from camera_picker import pick_camera
 from decoder import Confirmer, Locator, read_codes
 from isbn import is_isbn13, isbn13_to_isbn10
+from lookup import FIELDS, lookup
 from sounds import Beeper
 
-HEADER = ["timestamp", "isbn13", "isbn10"]
+HEADER = ["timestamp", "isbn13", "isbn10", "lookup_status"] + FIELDS
 WINDOW = "ISBN Scanner"
 
 
@@ -31,9 +33,24 @@ def load_existing(path: str) -> set[str]:
         return {row["isbn13"] for row in csv.DictReader(f) if row.get("isbn13")}
 
 
-def append_row(path: str, isbn13: str) -> list[str]:
+def check_header(path: str):
+    """If the CSV was made by an older version (different columns), move it
+    aside so new rows don't end up under the wrong headings."""
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return
+    with open(path, newline="", encoding="utf-8") as f:
+        first = next(csv.reader(f), [])
+    if first != HEADER:
+        base, ext = os.path.splitext(path)
+        old = f"{base}_old_{datetime.now():%Y%m%d_%H%M%S}{ext}"
+        os.replace(path, old)
+        print(f"{path} had different columns; moved it to {old} and started a new one.")
+
+
+def append_row(path: str, isbn13: str, status: str, info: dict) -> list[str]:
     new_file = not os.path.exists(path) or os.path.getsize(path) == 0
-    row = [datetime.now().isoformat(timespec="seconds"), isbn13, isbn13_to_isbn10(isbn13)]
+    row = ([datetime.now().isoformat(timespec="seconds"), isbn13, isbn13_to_isbn10(isbn13), status]
+           + [info.get(f, "") for f in FIELDS])
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new_file:
@@ -80,6 +97,31 @@ def put_text(img, text, org, color, scale=0.6):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
 
 
+def ascii_text(text: str) -> str:
+    """OpenCV's font only draws ASCII: 'Žižek' -> 'Zizek'."""
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+
+
+def fit_text(text: str, max_w: int, scale: float) -> str:
+    """Shorten text with '...' so it fits in max_w pixels."""
+    thick = max(1, round(scale * 1.6))
+    if cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0] <= max_w:
+        return text
+    while text and cv2.getTextSize(text + "...", cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0] > max_w:
+        text = text[:-1]
+    return text.rstrip() + "..."
+
+
+def book_lines(isbn13: str, status: str, info: dict) -> list[str]:
+    if status != "found":
+        why = "not in Open Library" if status == "not_found" else "lookup failed (offline?)"
+        return [f"Saved {isbn13}", why]
+    title = info["title"] + (f": {info['subtitle']}" if info["subtitle"] else "")
+    by = info["authors"] or info["by_statement"]
+    year = info["publish_date"][-4:] if info["publish_date"][-4:].isdigit() else info["publish_date"]
+    return [title, " - ".join(x for x in (by, year) if x), f"Saved {isbn13}"]
+
+
 def window_size(frame) -> tuple[int, int]:
     """Current inner size of the preview window (falls back to the frame size)."""
     try:
@@ -91,7 +133,7 @@ def window_size(frame) -> tuple[int, int]:
     return frame.shape[1], frame.shape[0]
 
 
-def render(frame, size, hits, boxes, locked_code, mirror, flash, status):
+def render(frame, size, hits, boxes, locked_code, mirror, flash, status, last=""):
     """Fit the camera image into the window (keeping its shape, black bars
     if needed), then draw boxes and text at a size that suits the window,
     so the overlay stays readable whether the window is tiny or fullscreen."""
@@ -128,15 +170,25 @@ def render(frame, size, hits, boxes, locked_code, mirror, flash, status):
         put_text(canvas, label, (max(0, int(x)), max(int(28 * scale), int(y) - pad // 2)), color, scale)
 
     if flash:
-        text, color = flash
+        lines, color = flash
+        if isinstance(lines, str):
+            lines = [lines]
         cv2.rectangle(canvas, (0, 0), (win_w - 1, win_h - 1), color, max(4, line * 3))
-        put_text(canvas, text, (pad, int(40 * scale) + pad), color, scale * 1.5)
+        y = pad
+        for i, text in enumerate(lines):
+            s = scale * (1.5 if i == 0 else 1.0)  # first line big (title), rest smaller
+            y += int(32 * s) + pad // 2
+            put_text(canvas, fit_text(ascii_text(text), win_w - 2 * pad, s), (pad, y), color, s)
     if win_w < 420:  # compact footer for small windows
         status = status.replace("this session", "new").replace("   ", "  ")
         help_text = "q quit  m mute  u undo"
     else:
         help_text = "q quit   m mute   u undo"
-    put_text(canvas, status, (pad, win_h - pad - int(30 * scale)), (255, 255, 255), scale)
+    if last:
+        put_text(canvas, fit_text(ascii_text("last: " + last), win_w - 2 * pad, scale * 0.85),
+                 (pad, win_h - pad - int(60 * scale)), (180, 255, 180), scale * 0.85)
+    if status:
+        put_text(canvas, status, (pad, win_h - pad - int(30 * scale)), (255, 255, 255), scale)
     put_text(canvas, help_text, (pad, win_h - pad), (200, 200, 200), scale * 0.85)
     return canvas
 
@@ -168,7 +220,9 @@ def main():
     beeper = Beeper(enabled=not args.mute)
     locator = Locator()
     confirmer = Confirmer(need=args.frames, window=args.frames * 2)
+    check_header(args.csv)
     seen = load_existing(args.csv)
+    last_book = ""
     session_count = 0
     locked_code, last_seen_at = None, 0.0   # code just registered + when it was last visible
     last_tick = 0.0
@@ -207,13 +261,26 @@ def main():
                 beeper.duplicate()
                 flash_text, flash_color = f"Already have {confirmed}", (0, 165, 255)
             else:
-                append_row(args.csv, confirmed)
+                beeper.success()
+                # Show "looking up" on screen, then wait for Open Library.
+                looking = render(frame, window_size(frame), hits, [], confirmed, args.mirror,
+                                 ([f"Looking up {confirmed}..."], (255, 200, 0)), "", last_book)
+                cv2.imshow(WINDOW, looking)
+                cv2.waitKey(1)
+                status_, info = lookup(confirmed)
+                append_row(args.csv, confirmed, status_, info)
                 seen.add(confirmed)
                 session_count += 1
-                beeper.success()
-                flash_text, flash_color = f"Saved {confirmed}", (0, 255, 0)
-                print(f"[{session_count}] {confirmed}")
-            flash_until = now + 1.5
+                flash_text = book_lines(confirmed, status_, info)
+                flash_color = (0, 255, 0) if status_ == "found" else (0, 165, 255)
+                last_book = " - ".join(x for x in (info["title"], info["authors"]) if x) or confirmed
+                if status_ != "found":
+                    beeper.duplicate()  # low tone: saved, but no book details
+                print(f"[{session_count}] {confirmed}  {last_book if status_ == 'found' else status_}")
+                now = time.time()
+                last_seen_at = now  # the lookup took time; don't treat the book as removed
+                confirmer.reset()
+            flash_until = now + 3.0
         elif (hits or boxes) and not locked_code and now - last_tick > 0.25:
             beeper.tick()  # alignment feedback while we wait for a solid read
             last_tick = now
@@ -223,7 +290,7 @@ def main():
         status = (f"this session: {session_count}   total: {len(seen)}   {fps:.0f} fps"
                   f"{'   [muted]' if not beeper.enabled else ''}")
         flash = (flash_text, flash_color) if now < flash_until else None
-        view = render(frame, window_size(frame), hits, boxes, locked_code, args.mirror, flash, status)
+        view = render(frame, window_size(frame), hits, boxes, locked_code, args.mirror, flash, status, last_book)
         cv2.imshow(WINDOW, view)
 
         key = cv2.waitKey(1) & 0xFF

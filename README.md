@@ -79,16 +79,41 @@ Keys: `q`/`Esc` quit · `m` mute · `u` undo the last scan.
 - Coloured and light-on-dark barcodes are handled by reading in grayscale with
   contrast-stretched and inverted fallback passes.
 
+## Book details (Open Library)
+
+After each scan the scanner looks the ISBN up in the free
+[Open Library Books API](https://openlibrary.org/dev/docs/api/books) (no key
+needed). The window shows "Looking up..." and then the title, author and year.
+Lookups usually take under a second, sometimes up to ~3 s. There's always at
+least a 1-second gap between requests, which keeps within Open Library's
+limit of 1 request per second.
+
+This needs an internet connection. When offline, the ISBN is still saved with
+`lookup_status` set to the error, and a low tone plays instead of the details.
+How complete a record is depends on the book: popular titles have subjects,
+classifications and covers, while others only have a title and author.
+
 ## CSV format
 
 The file is appended to and flushed on every scan, so you can stop and restart any time.
+Multiple values in a field are separated by `; `.
 
-```
-timestamp,isbn13,isbn10
-2026-12-13T13:05:28,9780306406157,0306406152
-```
+| Column | Example |
+|---|---|
+| timestamp, isbn13, isbn10 | 2026-12-13T13:05:28, 9780312427184, 0312427182 |
+| lookup_status | `found`, `not_found`, or `error: ...` |
+| title, subtitle, authors, by_statement | Violence, six sideways reflections, Slavoj Žižek |
+| publishers, publish_date, publish_places | Picador, 2008, New York |
+| number_of_pages, pagination, weight | 262, "vi, 262 p." |
+| subjects, subject_places, subject_people, subject_times | Philosophy; Violence; ... |
+| dewey_decimal_class, lc_classifications | 303.6; 179.7 |
+| lccn, oclc, goodreads, librarything, amazon, openlibrary_id | other catalogue IDs |
+| openlibrary_url, cover_url, ebook_url, ebook_availability | links (cover is the large image) |
+| first_sentence, notes, table_of_contents, links | text from the record |
 
-`isbn10` is empty for 979- books, which have no ISBN-10.
+`isbn10` is empty for 979- books, which have no ISBN-10. A CSV from an older
+version (different columns) gets renamed to `isbns_old_<date>.csv` and a new
+file is started.
 
 ## Tips
 
